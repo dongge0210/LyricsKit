@@ -4,6 +4,17 @@ import Testing
 @testable import LyricsService
 
 struct TimedTextMarkupLanguageParserTests {
+    /// One line of real Apple Music TTML: the `ttm` prefixes, the voice agent on
+    /// the `<p>`, and a background-vocal span wrapping its own timed word spans.
+    private static let appleMusicBackgroundVocalTtml = """
+        <tt xmlns="http://www.w3.org/ns/ttml"
+            xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
+            xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
+            itunes:timing="Word" xml:lang="en">
+          <body><div begin="2:19.824" end="2:22.740"><p begin="2:19.824" end="2:22.740" itunes:key="L45" ttm:agent="v2"><span begin="2:19.824" end="2:20.191">So</span> <span begin="2:20.191" end="2:20.503">tough,</span> <span begin="2:20.503" end="2:20.767">it's</span> <span begin="2:20.767" end="2:20.956">a</span> <span begin="2:20.956" end="2:21.221">cold</span> <span begin="2:21.221" end="2:21.512">world</span> <span ttm:role="x-bg"><span begin="2:20.504" end="2:22.062">(Whoa,</span> <span begin="2:22.062" end="2:22.740">yeah)</span></span></p></div></body>
+        </tt>
+        """
+
     @Test func flatSpansPreserveWordStartAndEndTimes() throws {
         let timedTextMarkupLanguageContent = """
         <?xml version="1.0" encoding="UTF-8"?>
@@ -147,14 +158,7 @@ struct TimedTextMarkupLanguageParserTests {
     /// Real Apple Music payloads use the `ttm` prefix — and nest the background
     /// spans inside the line, so the role wrapper itself carries no timing.
     @Test func appleMusicTtmPrefixedRoleIsRecognized() throws {
-        let timedTextMarkupLanguageContent = """
-        <tt xmlns="http://www.w3.org/ns/ttml"
-            xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
-            xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
-            itunes:timing="Word" xml:lang="en">
-          <body><div begin="2:19.824" end="2:22.740"><p begin="2:19.824" end="2:22.740" itunes:key="L45" ttm:agent="v2"><span begin="2:19.824" end="2:20.191">So</span> <span begin="2:20.191" end="2:20.503">tough,</span> <span begin="2:20.503" end="2:20.767">it's</span> <span begin="2:20.767" end="2:20.956">a</span> <span begin="2:20.956" end="2:21.221">cold</span> <span begin="2:21.221" end="2:21.512">world</span> <span ttm:role="x-bg"><span begin="2:20.504" end="2:22.062">(Whoa,</span> <span begin="2:22.062" end="2:22.740">yeah)</span></span></p></div></body>
-        </tt>
-        """
+        let timedTextMarkupLanguageContent = Self.appleMusicBackgroundVocalTtml
 
         let lyrics = try #require(Lyrics(ttmlContent: timedTextMarkupLanguageContent))
         let line = try #require(lyrics.lines.first)
@@ -170,14 +174,7 @@ struct TimedTextMarkupLanguageParserTests {
     }
 
     @Test func roleAttachmentSurvivesDescriptionRoundTrip() throws {
-        let timedTextMarkupLanguageContent = """
-        <tt xmlns="http://www.w3.org/ns/ttml"
-            xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
-            xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
-            itunes:timing="Word" xml:lang="en">
-          <body><div begin="2:19.824" end="2:22.740"><p begin="2:19.824" end="2:22.740" itunes:key="L45" ttm:agent="v2"><span begin="2:19.824" end="2:20.191">So</span> <span begin="2:20.191" end="2:20.503">tough,</span> <span begin="2:20.503" end="2:20.767">it's</span> <span begin="2:20.767" end="2:20.956">a</span> <span begin="2:20.956" end="2:21.221">cold</span> <span begin="2:21.221" end="2:21.512">world</span> <span ttm:role="x-bg"><span begin="2:20.504" end="2:22.062">(Whoa,</span> <span begin="2:22.062" end="2:22.740">yeah)</span></span></p></div></body>
-        </tt>
-        """
+        let timedTextMarkupLanguageContent = Self.appleMusicBackgroundVocalTtml
 
         let parsed = try #require(Lyrics(ttmlContent: timedTextMarkupLanguageContent))
         // LyricsX persists lyrics as its `.lrcx` description, so the role has

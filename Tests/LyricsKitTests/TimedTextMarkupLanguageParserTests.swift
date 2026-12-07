@@ -122,4 +122,83 @@ struct TimedTextMarkupLanguageParserTests {
         #expect(lyrics.lines.map(\.content) == ["First line", "Last line"])
         #expect(lyrics.lines.contains { $0.position != 0 || $0.attachments.timetag != nil })
     }
+
+    @Test func backgroundVocalSpansKeepTheirRoleAndRange() throws {
+        let timedTextMarkupLanguageContent = """
+        <tt xmlns="http://www.w3.org/ns/ttml"
+            xmlns:ttml="http://www.w3.org/ns/ttml#metadata"
+            xml:lang="zh-Hant">
+          <body><div><p begin="10.000" end="14.000"><span begin="10.000" end="11.000">今晚</span><span begin="11.000" end="14.000" ttml:role="x-bg">(和聲)</span></p></div></body>
+        </tt>
+        """
+
+        let lyrics = try #require(Lyrics(ttmlContent: timedTextMarkupLanguageContent))
+        let line = try #require(lyrics.lines.first)
+
+        #expect(line.content == "今晚(和聲)")
+        let roles = try #require(line.attachments.ttmlRoles)
+        #expect(roles.attributes.count == 1)
+        #expect(roles.attributes[0].content == "x-bg")
+        #expect(roles.attributes[0].range == 2 ..< 6)
+        // Role bookkeeping must not disturb the word timings.
+        #expect(line.attachments.synchronizedTextTiming?.words.count == 2)
+    }
+
+    /// Real Apple Music payloads use the `ttm` prefix — and nest the background
+    /// spans inside the line, so the role wrapper itself carries no timing.
+    @Test func appleMusicTtmPrefixedRoleIsRecognized() throws {
+        let timedTextMarkupLanguageContent = """
+        <tt xmlns="http://www.w3.org/ns/ttml"
+            xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
+            xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
+            itunes:timing="Word" xml:lang="en">
+          <body><div begin="2:19.824" end="2:22.740"><p begin="2:19.824" end="2:22.740" itunes:key="L45" ttm:agent="v2"><span begin="2:19.824" end="2:20.191">So</span> <span begin="2:20.191" end="2:20.503">tough,</span> <span begin="2:20.503" end="2:20.767">it's</span> <span begin="2:20.767" end="2:20.956">a</span> <span begin="2:20.956" end="2:21.221">cold</span> <span begin="2:21.221" end="2:21.512">world</span> <span ttm:role="x-bg"><span begin="2:20.504" end="2:22.062">(Whoa,</span> <span begin="2:22.062" end="2:22.740">yeah)</span></span></p></div></body>
+        </tt>
+        """
+
+        let lyrics = try #require(Lyrics(ttmlContent: timedTextMarkupLanguageContent))
+        let line = try #require(lyrics.lines.first)
+
+        #expect(line.content == "So tough, it's a cold world (Whoa, yeah)")
+        let roles = try #require(line.attachments.ttmlRoles)
+        #expect(roles.attributes.count == 1)
+        #expect(roles.attributes[0].content == "x-bg")
+        #expect(roles.attributes[0].range == 28 ..< 40)
+        #expect(line.attachments.synchronizedTextTiming?.words.count == 7)
+        // The line is attributed to the second voice.
+        #expect(line.attachments[.ttmlAgent] == "v2")
+    }
+
+    @Test func roleAttachmentSurvivesDescriptionRoundTrip() throws {
+        let timedTextMarkupLanguageContent = """
+        <tt xmlns="http://www.w3.org/ns/ttml"
+            xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
+            xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
+            itunes:timing="Word" xml:lang="en">
+          <body><div begin="2:19.824" end="2:22.740"><p begin="2:19.824" end="2:22.740" itunes:key="L45" ttm:agent="v2"><span begin="2:19.824" end="2:20.191">So</span> <span begin="2:20.191" end="2:20.503">tough,</span> <span begin="2:20.503" end="2:20.767">it's</span> <span begin="2:20.767" end="2:20.956">a</span> <span begin="2:20.956" end="2:21.221">cold</span> <span begin="2:21.221" end="2:21.512">world</span> <span ttm:role="x-bg"><span begin="2:20.504" end="2:22.062">(Whoa,</span> <span begin="2:22.062" end="2:22.740">yeah)</span></span></p></div></body>
+        </tt>
+        """
+
+        let parsed = try #require(Lyrics(ttmlContent: timedTextMarkupLanguageContent))
+        // LyricsX persists lyrics as its `.lrcx` description, so the role has
+        // to survive a write and read of that text, not just the TTML parse.
+        let reloaded = try #require(Lyrics(parsed.description))
+        let roles = try #require(reloaded.lines.first?.attachments.ttmlRoles)
+
+        #expect(roles.attributes.count == 1)
+        #expect(roles.attributes[0].content == "x-bg")
+        #expect(roles.attributes[0].range == 28 ..< 40)
+    }
+
+    @Test func linesWithoutRolesCarryNoRoleAttachment() throws {
+        let timedTextMarkupLanguageContent = """
+        <tt xmlns="http://www.w3.org/ns/ttml" xml:lang="en">
+          <body><div><p begin="1.000" end="2.000"><span begin="1.000" end="2.000">plain</span></p></div></body>
+        </tt>
+        """
+
+        let lyrics = try #require(Lyrics(ttmlContent: timedTextMarkupLanguageContent))
+
+        #expect(lyrics.lines.first?.attachments.ttmlRoles == nil)
+    }
 }

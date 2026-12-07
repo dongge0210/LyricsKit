@@ -50,6 +50,18 @@ extension LyricsLine.Attachments {
         }
     }
 
+    /// Ranges of `LyricsLine.content` that the source file marked with a role,
+    /// such as `x-bg` for background vocals. `nil` when the file carries no
+    /// role information.
+    public var ttmlRoles: RangeAttribute? {
+        get {
+            return content[.ttmlRoles] as? RangeAttribute
+        }
+        set {
+            content[.ttmlRoles] = newValue
+        }
+    }
+
     public func translation(languageCodeCandidate: [String?] = []) -> String? {
         var tags = languageCodeCandidate.map(Tag.translation)
         if tags.isEmpty {
@@ -77,7 +89,8 @@ extension LyricsLine.Attachments {
         case .timetag:
             return InlineTimeTag(str)
         case .furigana,
-             .romaji:
+             .romaji,
+             .ttmlRoles:
             return RangeAttribute(str)
         default:
             return PlainText(str)
@@ -118,6 +131,13 @@ extension LyricsLine.Attachments.Tag {
     public static let timetag: LyricsLine.Attachments.Tag = "tt"
     public static let furigana: LyricsLine.Attachments.Tag = "fu"
     public static let romaji: LyricsLine.Attachments.Tag = "ro"
+    /// Role annotations carried by the source file, one entry per annotated
+    /// character range (Apple Music TTML uses `ttm:role="x-bg"` for
+    /// background vocals).
+    public static let ttmlRoles: LyricsLine.Attachments.Tag = "ttml-roles"
+    /// Voice that sings the line, as named by Apple Music TTML's `ttm:agent`
+    /// (`v1`, `v2`, …). Absent when the file does not attribute lines.
+    public static let ttmlAgent: LyricsLine.Attachments.Tag = "ttml-agent"
 
     public static func translation(languageCode: String? = nil) -> LyricsLine.Attachments.Tag {
         if let code = languageCode, !code.isEmpty {

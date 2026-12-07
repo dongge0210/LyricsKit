@@ -58,16 +58,19 @@ private final class TTMLParser: NSObject, XMLParserDelegate {
     private var lineBegin: TimeInterval = 0
     private var lineEnd: TimeInterval = 0
     private var lineItunesKey: String?
+    private var lineAgent: String?
     private var lineText = ""
     private var timetagTags: [LyricsLine.Attachments.InlineTimeTag.Tag] = []
     private var synchronizedWords: [LyricsLine.Attachments.SynchronizedTextTiming.Word] = []
     private var openSpans: [OpenSpan] = []
+    private var spanRoles: [(range: Range<Int>, role: String)] = []
     private var isInsideLine = false
 
     private struct OpenSpan {
         let startingCharacterIndex: Int
         let startingTime: TimeInterval?
         let endingTime: TimeInterval?
+        let role: String?
         var nestedSyllables: [LyricsLine.Attachments.SynchronizedTextTiming.Syllable] = []
     }
 
@@ -209,10 +212,13 @@ private final class TTMLParser: NSObject, XMLParserDelegate {
         // XMLParser may or may not preserve namespace prefixes in attributeDict.
         // Try both qualified and bare forms.
         lineItunesKey = attributes["itunes:key"] ?? attributes["key"]
+        // Published lyrics name the singing voice with `ttm:agent`.
+        lineAgent = attributes["ttm:agent"] ?? attributes["agent"]
         lineText = ""
         timetagTags = []
         synchronizedWords = []
         openSpans = []
+        spanRoles = []
         isInsideLine = true
     }
 
@@ -289,6 +295,27 @@ private final class TTMLParser: NSObject, XMLParserDelegate {
             }
         }
 
+        let adjustedRoles = spanRoles.compactMap { entry -> LyricsLine.Attachments.RangeAttribute.Attribute? in
+            guard let adjustedRange = adjustedCharacterRange(
+                entry.range,
+                leadingOffset: leadingOffset,
+                characterCount: trimmed.count
+            ) else {
+                return nil
+            }
+            return LyricsLine.Attachments.RangeAttribute.Attribute(
+                range: adjustedRange,
+                content: entry.role
+            )
+        }
+        if !adjustedRoles.isEmpty {
+            attachDict[.ttmlRoles] = LyricsLine.Attachments.RangeAttribute(attributes: adjustedRoles)
+        }
+
+        if let lineAgent {
+            attachDict[.ttmlAgent] = LyricsLine.Attachments.PlainText(lineAgent)
+        }
+
         // Attach translations keyed by itunes:key="L{N}"
         if let key = lineItunesKey {
             for (lang, langTrans) in translations {
@@ -311,7 +338,11 @@ private final class TTMLParser: NSObject, XMLParserDelegate {
         openSpans.append(OpenSpan(
             startingCharacterIndex: lineText.count,
             startingTime: TTMLParser.parseOptionalTime(attributes["begin"]).map { max(0, $0 - lineBegin) },
-            endingTime: TTMLParser.parseOptionalTime(attributes["end"]).map { max(0, $0 - lineBegin) }
+            endingTime: TTMLParser.parseOptionalTime(attributes["end"]).map { max(0, $0 - lineBegin) },
+            // Same namespace caveat as `itunes:key`: the prefix may survive
+            // or be dropped, so accept the prefixes Apple uses (`ttm` in
+            // published lyrics) plus the bare attribute name.
+            role: attributes["ttm:role"] ?? attributes["ttml:role"] ?? attributes["role"]
         ))
     }
 
@@ -319,6 +350,13 @@ private final class TTMLParser: NSObject, XMLParserDelegate {
         guard isInsideLine, let completedSpan = openSpans.popLast() else { return }
         let characterRange = completedSpan.startingCharacterIndex ..< lineText.count
         guard !characterRange.isEmpty else { return }
+
+        // Roles are independent of timing: a span may carry a role without
+        // begin/end, and a role-bearing child is recorded before the parent
+        // swallows it as a syllable.
+        if let role = completedSpan.role {
+            spanRoles.append((characterRange, role))
+        }
 
         let startingTime = completedSpan.startingTime ?? completedSpan.nestedSyllables.first?.timeRange.lowerBound
         let endingTime = completedSpan.endingTime ?? completedSpan.nestedSyllables.last?.timeRange.upperBound

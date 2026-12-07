@@ -49,19 +49,27 @@ extension LyricsLine.Attachments {
 
         public var description: String {
             guard let encodedTiming = EncodedTiming(self) else { return "" }
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            guard let payloadData = try? encoder.encode(encodedTiming) else { return "" }
-            return "\(Self.serializationVersion):\(payloadData.base64EncodedString())"
+            return "\(Self.compactSerializationVersion):\(encodedTiming.compactPayload)"
         }
 
         public init?(_ description: String) {
             let components = description.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-            guard components.count == 2,
-                  components[0] == Substring(Self.serializationVersion),
-                  let payloadData = Data(base64Encoded: String(components[1])),
-                  let encodedTiming = try? JSONDecoder().decode(EncodedTiming.self, from: payloadData),
-                  let decodedTiming = encodedTiming.decodedTiming,
+            guard components.count == 2 else { return nil }
+            let payload = String(components[1])
+            let decodedTiming: LyricsLine.Attachments.SynchronizedTextTiming?
+            switch components[0] {
+            case Substring(Self.compactSerializationVersion):
+                decodedTiming = EncodedTiming(compactPayload: payload)?.decodedTiming
+            case Substring(Self.serializationVersion):
+                // Version 1 (JSON + base64) still has to be read: saved `.lrcx`
+                // files predate the compact form.
+                decodedTiming = Data(base64Encoded: payload)
+                    .flatMap { try? JSONDecoder().decode(EncodedTiming.self, from: $0) }?
+                    .decodedTiming
+            default:
+                decodedTiming = nil
+            }
+            guard let decodedTiming,
                   decodedTiming.hasValidStructure(characterCount: nil)
             else {
                 return nil
@@ -72,7 +80,15 @@ extension LyricsLine.Attachments {
 }
 
 private extension LyricsLine.Attachments.SynchronizedTextTiming {
+    /// Version 1 shipped as JSON with long, self-describing keys, then base64 —
+    /// roughly 130 bytes per syllable before the base64 expansion, so a single
+    /// word-timed Apple Music line could exceed 2 KB on disk.
     static let serializationVersion = "1"
+
+    /// Version 2 drops the JSON keys and the base64 layer: millisecond integers
+    /// in a positional `character,character,time,time` quad, joined with `:` per
+    /// syllable and `;` per word, about a tenth of the version-1 size.
+    static let compactSerializationVersion = "2"
 
     func hasValidStructure(characterCount: Int?) -> Bool {
         guard !words.isEmpty,
@@ -138,6 +154,26 @@ private extension LyricsLine.Attachments.SynchronizedTextTiming {
                     self.endingTimeMilliseconds = endingTimeMilliseconds
                 }
 
+                init?(quad: Substring) {
+                    guard let values = Self.quadValues(from: quad) else { return nil }
+                    startingCharacterIndex = values.0
+                    endingCharacterIndex = values.1
+                    startingTimeMilliseconds = values.2
+                    endingTimeMilliseconds = values.3
+                }
+
+                var quad: String {
+                    "\(startingCharacterIndex),\(endingCharacterIndex),\(startingTimeMilliseconds),\(endingTimeMilliseconds)"
+                }
+
+                /// Shared by the word and syllable decoders; returns nil unless
+                /// the field holds exactly four integers.
+                static func quadValues(from text: Substring) -> (Int, Int, Int, Int)? {
+                    let values = text.split(separator: ",", omittingEmptySubsequences: false).compactMap { Int($0) }
+                    guard values.count == 4 else { return nil }
+                    return (values[0], values[1], values[2], values[3])
+                }
+
                 var decodedSyllable: Syllable? {
                     guard startingCharacterIndex >= 0,
                           startingCharacterIndex < endingCharacterIndex,
@@ -181,6 +217,30 @@ private extension LyricsLine.Attachments.SynchronizedTextTiming {
                 self.startingTimeMilliseconds = startingTimeMilliseconds
                 self.endingTimeMilliseconds = endingTimeMilliseconds
                 self.syllables = encodedSyllables
+            }
+
+            init?(compactField: Substring) {
+                let parts = compactField.split(separator: ":", omittingEmptySubsequences: false)
+                guard let head = parts.first,
+                      let values = EncodedSyllable.quadValues(from: head)
+                else {
+                    return nil
+                }
+                var syllables: [EncodedSyllable] = []
+                for part in parts.dropFirst() {
+                    guard let syllable = EncodedSyllable(quad: part) else { return nil }
+                    syllables.append(syllable)
+                }
+                startingCharacterIndex = values.0
+                endingCharacterIndex = values.1
+                startingTimeMilliseconds = values.2
+                endingTimeMilliseconds = values.3
+                self.syllables = syllables
+            }
+
+            var compactField: String {
+                "\(startingCharacterIndex),\(endingCharacterIndex),\(startingTimeMilliseconds),\(endingTimeMilliseconds)"
+                    + syllables.map { ":\($0.quad)" }.joined()
             }
 
             var decodedWord: Word? {
@@ -228,6 +288,36 @@ private extension LyricsLine.Attachments.SynchronizedTextTiming {
                 self.durationMilliseconds = nil
             }
             self.words = encodedWords
+        }
+
+        /// `duration;word;word…` — an empty first field means the timing carried
+        /// no duration.
+        var compactPayload: String {
+            let durationField = durationMilliseconds.map { String($0) } ?? ""
+            return ([durationField] + words.map(\.compactField)).joined(separator: ";")
+        }
+
+        init?(compactPayload: String) {
+            var fields = compactPayload.split(separator: ";", omittingEmptySubsequences: false)
+            guard let durationField = fields.first else { return nil }
+            fields.removeFirst()
+            if durationField.isEmpty {
+                durationMilliseconds = nil
+            } else if let value = Int(durationField) {
+                durationMilliseconds = value
+            } else {
+                return nil
+            }
+            // Decoding rejects a wordless timing here rather than relying on
+            // `hasValidStructure`, so a truncated payload never yields an empty
+            // but "valid" timing.
+            guard !fields.isEmpty else { return nil }
+            var words: [EncodedWord] = []
+            for field in fields {
+                guard let word = EncodedWord(compactField: field) else { return nil }
+                words.append(word)
+            }
+            self.words = words
         }
 
         var decodedTiming: LyricsLine.Attachments.SynchronizedTextTiming? {
